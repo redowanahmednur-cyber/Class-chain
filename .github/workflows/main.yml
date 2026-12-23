@@ -1,0 +1,115 @@
+name: Build APK
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "Netlify link (https://...)"
+        required: true
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: "8.9"
+      - name: Create project
+        env:
+          APP_URL: ${{ inputs.url }}
+        run: |
+          mkdir -p app/src/main/java/com/classchain/app
+          cat > settings.gradle <<'X'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          X
+          cat > app/build.gradle <<'X'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'com.classchain.app'
+            compileSdk 35
+            defaultConfig {
+              applicationId 'com.classchain.app'
+              minSdk 24
+              targetSdk 34
+              versionCode 1
+              versionName '1.0'
+            }
+          }
+          X
+          cat > app/src/main/AndroidManifest.xml <<'X'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Class Chain" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          X
+          cat > app/src/main/java/com/classchain/app/MainActivity.java <<'X'
+          package com.classchain.app;
+          import android.app.Activity;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.webkit.*;
+          import android.widget.FrameLayout;
+
+          public class MainActivity extends Activity {
+            private static final String URL = "__URL__";
+            private WebView web;
+            private FrameLayout root;
+            private View full;
+            private WebChromeClient.CustomViewCallback done;
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              root = new FrameLayout(this);
+              web = new WebView(this);
+              root.addView(web);
+              setContentView(root);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.getSettings().setDomStorageEnabled(true);
+              web.setWebViewClient(new WebViewClient() {
+                @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                  Uri u = r.getUrl();
+                  if (!"https".equals(u.getScheme())) return true;
+                  return r.isForMainFrame() && !Uri.parse(URL).getHost().equals(u.getHost());
+                }
+              });
+              web.setWebChromeClient(new WebChromeClient() {
+                @Override public void onShowCustomView(View v, CustomViewCallback c) {
+                  full = v; done = c;
+                  web.setVisibility(View.GONE);
+                  root.addView(v);
+                }
+                @Override public void onHideCustomView() { exitFull(); }
+              });
+              web.loadUrl(URL);
+            }
+            private void exitFull() {
+              if (full == null) return;
+              root.removeView(full);
+              full = null;
+              web.setVisibility(View.VISIBLE);
+              done.onCustomViewHidden();
+            }
+            @Override public void onBackPressed() {
+              if (full != null) exitFull(); else super.onBackPressed();
+            }
+          }
+          X
+          sed -i "s|__URL__|$APP_URL|" app/src/main/java/com/classchain/app/MainActivity.java
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: class-chain-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
